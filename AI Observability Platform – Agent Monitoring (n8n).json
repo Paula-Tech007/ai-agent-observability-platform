@@ -1,0 +1,173 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ai-observability/ingest",
+        "responseMode": "lastNode"
+      },
+      "id": "webhook1",
+      "name": "API Gateway - Observability",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [-900, 200]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            { "name": "agent_id", "value": "={{ $json.body?.agent_id || 'unknown-agent' }}" },
+            { "name": "user_id", "value": "={{ $json.body?.user_id || 'anonymous' }}" },
+            { "name": "prompt", "value": "={{ $json.body?.prompt }}" },
+            { "name": "response", "value": "={{ $json.body?.response }}" }
+          ],
+          "number": [
+            { "name": "latency_ms", "value": "={{ $json.body?.latency_ms || 0 }}" },
+            { "name": "tokens_used", "value": "={{ $json.body?.tokens_used || 0 }}" },
+            { "name": "cost_usd", "value": "={{ $json.body?.cost_usd || 0 }}" }
+          ],
+          "boolean": [
+            { "name": "success", "value": "={{ $json.body?.success ?? true }}" }
+          ]
+        }
+      },
+      "id": "normalize1",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [-650, 200]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "jsCode": "return [{ json: { ...$json } }];"
+      },
+      "id": "metrics1",
+      "name": "Tech Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [-400, 200]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4.1-mini",
+        "prompt": {
+          "messages": [
+            { "role": "system", "content": "Avalie a qualidade da resposta de um agente de IA. Retorne apenas JSON válido." },
+            { "role": "user", "content": "Prompt: {{ $json.prompt }}\nResposta: {{ $json.response }}\nFormato: { \"quality_score\": number, \"justification\": \"string\" }" }
+          ]
+        },
+        "options": { "temperature": 0 }
+      },
+      "id": "qualityAI",
+      "name": "AI - Quality Score",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [-150, 50]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "jsCode": "let result = { quality_score: 0, justification: 'invalid_json' };\ntry {\n  result = JSON.parse($json.message.content);\n} catch (e) {}\nreturn [{ json: { ...$json, quality_result: result } }];"
+      },
+      "id": "parseQuality",
+      "name": "Parse Quality",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [50, 50]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4.1-mini",
+        "prompt": {
+          "messages": [
+            { "role": "system", "content": "Detecte possível drift comportamental. Retorne apenas JSON válido." },
+            { "role": "user", "content": "Prompt: {{ $json.prompt }}\nResposta: {{ $json.response }}\nFormato: { \"drift\": true | false, \"explanation\": \"string\" }" }
+          ]
+        },
+        "options": { "temperature": 0 }
+      },
+      "id": "driftAI",
+      "name": "AI - Drift Detection",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [-150, 350]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "jsCode": "let result = { drift: false, explanation: 'invalid_json' };\ntry {\n  result = JSON.parse($json.message.content);\n} catch (e) {}\nreturn [{ json: { ...$json, drift_result: result } }];"
+      },
+      "id": "parseDrift",
+      "name": "Parse Drift",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [50, 350]
+    },
+    {
+      "parameters": {
+        "mode": "mergeByIndex"
+      },
+      "id": "merge1",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [250, 200]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "jsCode": "const qualityScore = $json.quality_result?.quality_score || 0;\nconst driftDetected = $json.drift_result?.drift === true;\nconst latency = $json.latency_ms || 0;\nconst tokens = $json.tokens_used || 0;\nconst cost = $json.cost_usd || 0;\n\nlet status = 'ok';\nlet reasons = [];\nlet severity = 'low';\n\nif (qualityScore < 60) reasons.push('low_quality');\nif (driftDetected) reasons.push('behavior_drift');\nif (latency > 3000) reasons.push('high_latency');\n\nif (reasons.length > 0) status = 'alert';\nif (qualityScore < 40) severity = 'critical';\nelse if (qualityScore < 60) severity = 'medium';\n\nreturn [{\n  json: {\n    agent_id: $json.agent_id,\n    user_id: $json.user_id,\n    observability: {\n      quality_score: qualityScore,\n      drift_detected: driftDetected,\n      latency_ms: latency,\n      tokens_used: tokens,\n      cost_usd: cost,\n      status,\n      severity,\n      reasons\n    }\n  }\n}];"
+      },
+      "id": "policyEngine",
+      "name": "Policy Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [500, 200]
+    },
+    {
+      "parameters": {},
+      "id": "respond1",
+      "name": "API Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [750, 200]
+    }
+  ],
+  "connections": {
+    "API Gateway - Observability": {
+      "main": [[{ "node": "Normalize Input", "type": "main", "index": 0 }]]
+    },
+    "Normalize Input": {
+      "main": [[{ "node": "Tech Metrics", "type": "main", "index": 0 }]]
+    },
+    "Tech Metrics": {
+      "main": [
+        [
+          { "node": "AI - Quality Score", "type": "main", "index": 0 },
+          { "node": "AI - Drift Detection", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI - Quality Score": {
+      "main": [[{ "node": "Parse Quality", "type": "main", "index": 0 }]]
+    },
+    "Parse Quality": {
+      "main": [[{ "node": "Merge Results", "type": "main", "index": 0 }]]
+    },
+    "AI - Drift Detection": {
+      "main": [[{ "node": "Parse Drift", "type": "main", "index": 0 }]]
+    },
+    "Parse Drift": {
+      "main": [[{ "node": "Merge Results", "type": "main", "index": 1 }]]
+    },
+    "Merge Results": {
+      "main": [[{ "node": "Policy Engine", "type": "main", "index": 0 }]]
+    },
+    "Policy Engine": {
+      "main": [[{ "node": "API Response", "type": "main", "index": 0 }]]
+    }
+  }
+}
